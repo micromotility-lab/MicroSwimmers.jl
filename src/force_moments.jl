@@ -29,19 +29,20 @@ function multi_moments(prob, x0)
 end
 
 #basis of far-field singularities
+stokes_green(x, e) = (r = norm(x); e / r + dot(e, x) * x / r^3) # stokeslet
 
-function GD(x, d, e)   # force dipole                         
+function force_dipole(x, d, e)   # force dipole                         
     r = norm(x)
     ((dot(d, x) * e - dot(e, x) * d - dot(d, e) * x) / r + 3dot(e, x) * dot(d, x) * x / r^3) / r^2
 end
 
-function GQ(x, c, d, e)    #quadrupole                                                             
+function force_quadrupole(x, c, d, e)    #quadrupole                                                             
     r = norm(x); cx, dx, ex = dot(c, x), dot(d, x), dot(e, x)
     g1 = (dot(d, e) * cx + dot(c, e) * dx + dot(c, d) * ex) * x + dx * ex * c + cx * ex * d - cx * dx * e
     (dot(d, e) * c + dot(c, e) * d - dot(c, d) * e - 3g1 / r^2 + 15cx * dx * ex * x / r^4) / r^3
 end
 
-function GO(x, b, c, d, e)    # octupole                                                            
+function force_octupole(x, b, c, d, e)    # octupole                                                            
     r = norm(x); bx, cx, dx, ex = dot(b, x), dot(c, x), dot(d, x), dot(e, x)
     bc, bd, be, cd, ce, de = dot(b, c), dot(b, d), dot(b, e), dot(c, d), dot(c, e), dot(d, e)
     g2 = (cd * ex + ce * dx + de * cx) * b + (de * bx + be * dx + bd * ex) * c +
@@ -52,28 +53,28 @@ function GO(x, b, c, d, e)    # octupole
     3 / r^4 * (g2 / r - 5g3 / r^3 + 35bx * cx * dx * ex * x / r^5)
 end
 #source dipole
-Dsrc(x, e) = (r = norm(x); (-e + 3dot(e, x) * x / r^2) / r^3)
+source_dipole(x, e) = (r = norm(x); (-e + 3dot(e, x) * x / r^2) / r^3)
 
 #source quadrupole
-function Qsrc(x, d, e)                                                                  
+function source_quadrupole(x, d, e)                                                                  
     r = norm(x); dx, ex = dot(d, x), dot(e, x)
     -3 / r^4 * ((dx * e + ex * d + dot(d, e) * x) / r - 5ex * dx * x / r^3)
 end
 #rotlet dipole                                            
-RD(x, d, e) = cross(d, e) / norm(x)^3 + 3dot(d, x) * cross(e, x) / norm(x)^5         
+rotlet_dipole(x, d, e) = cross(d, e) / norm(x)^3 + 3dot(d, x) * cross(e, x) / norm(x)^5         
 
 # far-field expansion at each order from the moments, using the basis of singularities
 #quadrupole is symmetric & traceless part of second moment, source dipole is the trace part of the second moment, rotlet dipole is the skew part of the second moment
 const EB = (ex, ey, ez)
 
-ff2(m::MultipoleMoments, x) = sum(m.M[j, k] * GD(x, EB[k], EB[j]) for j in 1:3, k in 1:3) / (8π * m.mu)
+ff2(m::MultipoleMoments, x) = sum(m.M[j, k] * force_dipole(x, EB[k], EB[j]) for j in 1:3, k in 1:3) / (8π * m.mu)
 ff3(m::MultipoleMoments, x; reg=true) =
-    (0.5sum(m.Q[j, k, l] * GQ(x, EB[l], EB[k], EB[j]) for j in 1:3, k in 1:3, l in 1:3) -
-     (reg ? 0.5Dsrc(x, m.E) : zero(SVector{3,Float64}))) / (8π * m.mu)
+    (0.5sum(m.Q[j, k, l] * force_quadrupole(x, EB[l], EB[k], EB[j]) for j in 1:3, k in 1:3, l in 1:3) -
+     (reg ? 0.5source_dipole(x, m.E) : zero(SVector{3,Float64}))) / (8π * m.mu)
 ff4(m::MultipoleMoments, x) =
-    sum(m.O[j, k, l, n] * GO(x, EB[n], EB[l], EB[k], EB[j]) for j in 1:3, k in 1:3, l in 1:3, n in 1:3) / (6 * 8π * m.mu)
+    sum(m.O[j, k, l, n] * force_octupole(x, EB[n], EB[l], EB[k], EB[j]) for j in 1:3, k in 1:3, l in 1:3, n in 1:3) / (6 * 8π * m.mu)
 farfield(m::MultipoleMoments, x; order=3, reg=true) =
-    Gs(x, m.F) / (8π * m.mu) + ff2(m, x) + (order >= 3 ? ff3(m, x; reg=reg) : zero(SVector{3,Float64})) +
+    stokes_green(x, m.F) / (8π * m.mu) + ff2(m, x) + (order >= 3 ? ff3(m, x; reg=reg) : zero(SVector{3,Float64})) +
     (order >= 4 ? ff4(m, x) : zero(SVector{3,Float64}))
 
 

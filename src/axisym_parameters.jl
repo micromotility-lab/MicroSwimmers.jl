@@ -90,7 +90,8 @@ function axisym_shape_parameter(ms::MicroSwimmer; t = 0.0, V = I(3),
         SMatrix{3,3}(0, 0, 0, 0, 0, s, 0, s, 0), SMatrix{3,3}(s, 0, 0, 0, -s, 0, 0, 0, 0),
         SMatrix{3,3}(Diagonal([1.0, 1.0, -2.0]/sqrt(6)))]
      end
-    C = C === nothing ? [body_mobility_tensor(ms; t = t)[3+i, j, k] for i in 1:3, j in 1:3, k in 1:3] : C   # body frame
+    B_ms = body_mobility_tensor(ms; t = t)
+    C = C === nothing ? [B_ms[3+i, j, k] for i in 1:3, j in 1:3, k in 1:3]  : C   # body frame
     V = Matrix{Float64}(V); det(V) < 0 && (V[:,3] .*= -1)
     B_torque = rotate_tensor3(C, V)                    # rotation tensor in the V basis
     b1, b2 = SVector{3}(orientation[1]), SVector{3}(orientation[2])
