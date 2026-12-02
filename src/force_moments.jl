@@ -8,15 +8,21 @@ struct MultipoleMoments
     mu::Float64
 end
 
+# Each source carries (point, lumped force, eps). Reuses the field evaluator's view of the
+# quadrature rule, so the moments match the solve on either discretisation: a Nearest one spreads
+# a force point's unknown over its patch, a Nyström one collocates on the force points.
+function moment_sources(disc::Discretisation, f)
+    pts, nearest, wts = _fluid_quad_pts(disc), _fluid_nearest(disc), _fluid_quad_wts(disc)
+    epsq = zeros(length(pts))
+    for (rng, ε) in zip(_fluid_ranges(disc), disc.quad_eps); epsq[rng] .= ε; end
+    ((pts[q], quad_weight(wts, q) * f[nearest[q]], epsq[q]) for q in eachindex(pts))
+end
+
 function multi_moments(prob, x0)
-    disc = prob.disc; f = get_forces(prob)
     F = zero( SVector{3,Float64}); M = zeros(3, 3); Q = zeros(3, 3, 3); O = zeros(3, 3, 3, 3); E = zero( SVector{3,Float64})
-    epsq = zeros(length(disc.quad_pts))
-    for (rng, ε) in zip(disc.quad_part_ranges, disc.quad_eps); epsq[rng] .= ε; end
-    for q in eachindex(disc.quad_pts)
-        w = disc.quad_wts === nothing ? 1.0 : disc.quad_wts[q]
-        fq = w * f[disc.nearest[q]]; y = disc.quad_pts[q] - x0
-        F += fq; E += epsq[q]^2 * fq
+    for (pt, fq, ε) in moment_sources(prob.disc, get_forces(prob))
+        y = pt - x0
+        F += fq; E += ε^2 * fq
         for j in 1:3, k in 1:3
             M[j, k] += fq[j] * y[k]
             for l in 1:3
@@ -63,19 +69,19 @@ end
 #rotlet dipole                                            
 rotlet_dipole(x, d, e) = cross(d, e) / norm(x)^3 + 3dot(d, x) * cross(e, x) / norm(x)^5         
 
-# far-field expansion at each order from the moments, using the basis of singularities
+# far-field expansion at each order from the moments, using the basis of singularities.
+# The `reg` term is the O(ε²) correction for the Cortez blob used by RegStokeslet: expanding
+# ((r²+2ε²)I + xxᵀ)/(r²+ε²)^{3/2} in ε gives S − (ε²/2)·(source dipole). A different blob has a
+# different coefficient, and none of this holds for the Blakelet (`wall=true`).
 #quadrupole is symmetric & traceless part of second moment, source dipole is the trace part of the second moment, rotlet dipole is the skew part of the second moment
-const EB = (ex, ey, ez)
+const CARTESIAN_BASIS = (ex, ey, ez)
 
-ff2(m::MultipoleMoments, x) = sum(m.M[j, k] * force_dipole(x, EB[k], EB[j]) for j in 1:3, k in 1:3) / (8π * m.mu)
+ff2(m::MultipoleMoments, x) = sum(m.M[j, k] * force_dipole(x, CARTESIAN_BASIS[k], CARTESIAN_BASIS[j]) for j in 1:3, k in 1:3) / (8π * m.mu)
 ff3(m::MultipoleMoments, x; reg=true) =
-    (0.5sum(m.Q[j, k, l] * force_quadrupole(x, EB[l], EB[k], EB[j]) for j in 1:3, k in 1:3, l in 1:3) -
+    (0.5sum(m.Q[j, k, l] * force_quadrupole(x, CARTESIAN_BASIS[l], CARTESIAN_BASIS[k], CARTESIAN_BASIS[j]) for j in 1:3, k in 1:3, l in 1:3) -
      (reg ? 0.5source_dipole(x, m.E) : zero(SVector{3,Float64}))) / (8π * m.mu)
 ff4(m::MultipoleMoments, x) =
-    sum(m.O[j, k, l, n] * force_octupole(x, EB[n], EB[l], EB[k], EB[j]) for j in 1:3, k in 1:3, l in 1:3, n in 1:3) / (6 * 8π * m.mu)
+    sum(m.O[j, k, l, n] * force_octupole(x, CARTESIAN_BASIS[n], CARTESIAN_BASIS[l], CARTESIAN_BASIS[k], CARTESIAN_BASIS[j]) for j in 1:3, k in 1:3, l in 1:3, n in 1:3) / (6 * 8π * m.mu)
 farfield(m::MultipoleMoments, x; order=3, reg=true) =
     stokes_green(x, m.F) / (8π * m.mu) + ff2(m, x) + (order >= 3 ? ff3(m, x; reg=reg) : zero(SVector{3,Float64})) +
     (order >= 4 ? ff4(m, x) : zero(SVector{3,Float64}))
-
-
-

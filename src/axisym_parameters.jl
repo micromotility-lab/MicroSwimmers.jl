@@ -2,13 +2,13 @@
 #determine singularity strengths of force dipole, source dipole, quadrupole and rotlet dipole strengths 
 
 # defining axisymmetric basis force dipole + source dipole + quadrupole + rotlet dipole
-axi_basis(d) = (x -> GD(x, d, d), x -> Dsrc(x, d), x -> GQ(x, d, d, d), x -> RD(x, d, d))
+axi_basis(d) = (x -> force_dipole(x, d, d), x -> source_dipole(x, d), x -> force_quadrupole(x, d, d, d), x -> rotlet_dipole(x, d, d))
 
 # axisymmetric basis for O(r^-4) terms
-axi_basis4(d) = (x -> GO(x, d, d, d, d), x -> Qsrc(x, d, d))
+axi_basis4(d) = (x -> force_octupole(x, d, d, d, d), x -> source_quadrupole(x, d, d))
 
-#helper functions for least squares regression, use design to create matrix for lsq regression
-function design(fns, pts, x0, w=ones(length(pts)))
+#helper functions for least squares regression, use axi_design_matrix to create matrix for lsq regression
+function axi_design_matrix(fns, pts, x0, w=ones(length(pts)))
     A = zeros(3length(pts), length(fns))
     for (p, x) in enumerate(pts), (j, f) in enumerate(fns)
         A[3p-2:3p, j] = w[p] * f(x - x0)
@@ -16,13 +16,11 @@ function design(fns, pts, x0, w=ones(length(pts)))
     A
 end
 #stack 3 vectors for flow field at each point into a single vector, scaled by w[p]
-stack3(vs, w=ones(length(vs))) = reduce(vcat, [w[p] * vs[p] for p in eachindex(vs)])
+stack_vectors(vs, w=ones(length(vs))) = reduce(vcat, [w[p] * vs[p] for p in eachindex(vs)])
 
-# minimum-norm least squares via truncated SVD (bases above are rank deficient by design)
-function lsq(A, b; rtol=1e-10)
-    F = svd(A); k = count(>(rtol * F.S[1]), F.S)
-    F.V[:, 1:k] * ((F.U[:, 1:k]' * b) ./ F.S[1:k])
-end
+# A vanishing field is trivially axisymmetric, so report 0 rather than 0/0 = NaN — which is what
+# a passive body, or a swimmer at an instant of zero dipole, would otherwise give.
+relative_residual(r, u) = (n = norm(u); iszero(n) ? zero(n) : norm(r) / n)
 
 #least squares regression of O(r-2) and O(r^-3) singularity strengths from exact moments, using axisymmetric basis about d
 # also returns fraction of each order that is NOT axisymmetric about d, for checking if the swimmer is approximately axisymmetric
@@ -30,10 +28,11 @@ function exact_axi(m::MultipoleMoments, d; reg=true)
     UNIT_SPHERE = fibonacci_ellipsoid(1.0, 1.0, 1.0, 3000)
     b = axi_basis(d)
     u2 = [ff2(m, x) for x in UNIT_SPHERE]; u3 = [ff3(m, x; reg=reg) for x in UNIT_SPHERE]
-    A2 = design([b[1]], UNIT_SPHERE, zero( SVector{3,Float64})); A3 = design(collect(b[2:4]), UNIT_SPHERE, zero( SVector{3,Float64}))
-    c2 = A2 \ stack3(u2); c3 = A3 \ stack3(u3)
+    A2 = axi_design_matrix([b[1]], UNIT_SPHERE, zero( SVector{3,Float64})); A3 = axi_design_matrix(collect(b[2:4]), UNIT_SPHERE, zero( SVector{3,Float64}))
+    v2 = stack_vectors(u2); v3 = stack_vectors(u3)
+    c2 = A2 \ v2; c3 = A3 \ v3
     # fraction of each order that is NOT axisymmetric about d
-    na2 = norm(A2 * c2 - stack3(u2)) / norm(stack3(u2)); na3 = norm(A3 * c3 - stack3(u3)) / norm(stack3(u3))
+    na2 = relative_residual(A2 * c2 - v2, v2); na3 = relative_residual(A3 * c3 - v3, v3)
     (α=c2[1], β=c3[1], γ=c3[2], τ=c3[3], nonaxi2=na2, nonaxi3=na3)
 end
 
@@ -46,16 +45,19 @@ function singularity_strengths(ms; t = 0.0, d = ms.frame.orientation[:,1], x0 = 
     [c.α, c.β, c.γ, c.τ], c.nonaxi2, c.nonaxi3
 end
 
-# want to determine Bretherton parameter for an instaneous swimmer, from body mobility tensor 
-
-function body_mobility_tensor(ms::MicroSwimmer; eps = nothing, t= 0.0)   
-    move_boundary!(ms,SVector(0.,0.,0.),  SVector(1.0,0.,0.), SVector(0.,1.,0.), t)
+# want to determine Bretherton parameter for an instaneous swimmer, from body mobility tensor
+# The tensor is computed in the body frame, so the swimmer is moved to the identity pose for the
+# solve and put back afterwards. Its shape is left at time `t`.
+function body_mobility_tensor(ms::MicroSwimmer; t = 0.0)
+    pose = ms.frame
+    move_boundary!(ms, SVector(0.,0.,0.), SVector(1.0,0.,0.), SVector(0.,1.,0.), t)
     R = grand_resistance_matrix(ms)
     R = (R+R')/2 
     G = force_and_torque_shear(ms)
     G_mat = reshape(G, (6,9))
     Bmat = R\G_mat
     B = reshape(Bmat, (6,3,3))
+    move_boundary!(ms, pose.location, pose.orientation, t)
     B
 end
 
@@ -95,7 +97,6 @@ function axisym_shape_parameter(ms::MicroSwimmer; t = 0.0, V = I(3),
     V = Matrix{Float64}(V); det(V) < 0 && (V[:,3] .*= -1)
     B_torque = rotate_tensor3(C, V)                    # rotation tensor in the V basis
     b1, b2 = SVector{3}(orientation[1]), SVector{3}(orientation[2])
-    Q = hcat(b1, b2, cross(b1, b2))                    # body (V) axes in the lab
     X0 = SVector{6}(b1..., b2...); e = b1
     strain_of_e(E) = (de = orientation_ode(X0, B_torque, E,  SVector(0.0, 0.0, 0.0)); de[1:3])
     jeff(E) = E*e - dot(e, E*e)*e
@@ -110,7 +111,7 @@ function axisym_shape_parameter(ms::MicroSwimmer; t = 0.0, V = I(3),
 end
 
 #function that assigns Bretherton number based on body mobility tensor,
-function body_shape_parameter(ms::MicroSwimmer; eps = nothing, t= 0.0)
+function body_shape_parameter(ms::MicroSwimmer; t = 0.0)
     B = body_mobility_tensor(ms; t = t)
     if abs((B[5,1,3])+(B[6,1,2]))< 1e-1
     Breth =  B[6,1,2]- B[5,1,3]
